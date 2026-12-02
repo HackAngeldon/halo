@@ -39,6 +39,13 @@ Nothing beyond Halo (`e4048dd7cbbfbc71dacf58281fa0f9063675af9f`) and `thinkingma
 
 Evaluated on synthetic single-module Python tasks across 8 CWE families (`sqli`, `path_traversal`, `cmd_injection`, `ssrf`, `idor_auth`, `unsafe_deser_eval`, `xss`, `crypto_secrets`) rather than full multi-file repositories. Generating fuller structural patches increases 3-seed eval wall-clock time from `879.78`s to `1260.07`s, and `unsafe_deser_eval` still exhibits occasional prefix-requirement formatting errors.
 
+## Links
+
+- Writeup & interactive demo (Lovable): `https://patchguard-research-atlas.lovable.app`
+- Model weights (Hugging Face): `https://huggingface.co/dehackangel/patchguard-inkling-2-mini`
+- Dataset & trajectories (Hugging Face): `https://huggingface.co/datasets/dehackangel/patchguard-inkling-data`
+- Redacted agent trajectories: `https://huggingface.co/datasets/dehackangel/patchguard-inkling-data/resolve/main/trajectories.tar.gz`
+
 ## Acknowledgment
 
 - Rules read and accepted by: @HackAngeldon, 2026-12-02

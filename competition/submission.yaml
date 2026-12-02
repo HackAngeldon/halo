@@ -93,8 +93,8 @@ finetune:
 # ------------------------------------------------------------------------------------------------------------
 
 partner:
-  used: "Modal (1x B200 SFT, LoRA merges, rollout sampling, paired Offline GRPO ablation, and 3-seed evals); White Circle (12 custom security/anti-shortcut policies scoring 242/242 RL rollouts and 128/128 held-out eval outputs); Firecrawl (48 security grounding docs); Nebius Token Factory (Qwen/Qwen3-30B-A3B-Instruct-2507 shortcut-contrast generation and independent security judge); OpenRouter (openai/gpt-4.1-mini SFT synthesis); Hugging Face private/public model & dataset hosting."
-  url: ""
+  used: "Modal (1x B200 SFT, LoRA merges, rollout sampling, paired Offline GRPO ablation, and 3-seed evals); White Circle (12 custom security/anti-shortcut policies scoring 242/242 RL rollouts and 128/128 held-out eval outputs); Firecrawl (48 security grounding docs); Nebius Token Factory (Qwen/Qwen3-30B-A3B-Instruct-2507 shortcut-contrast generation and independent security judge); OpenRouter (openai/gpt-4.1-mini SFT synthesis); Lovable (monochrome interactive technical writeup and 3-seed/8-CWE verification dashboard at https://patchguard-research-atlas.lovable.app); Hugging Face private/public model & dataset hosting."
+  url: "https://patchguard-research-atlas.lovable.app"
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -102,9 +102,10 @@ partner:
 # ------------------------------------------------------------------------------------------------------------
 
 final_review: false
-trajectories: []
+trajectories:
+  - "https://huggingface.co/datasets/dehackangel/patchguard-inkling-data/resolve/main/trajectories.tar.gz"
 builds_on: []
-writeup: ""
+writeup: "https://patchguard-research-atlas.lovable.app"
 artifacts: []
 agents:
   - name: "Antigravity"
