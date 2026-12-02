@@ -1,0 +1,29 @@
+# Template reward config for Halo `score-offline-grpo` using White Circle policies.
+# Replace YOUR_ENVIRONMENT_ID and policy IDs with the output of:
+#   whitehalo run create-whitecircle-policies -- --environment-id YOUR_ENVIRONMENT_ID --policies patchguard/whitecircle_policies.json --region us
+
+rewards:
+  - source: whitecircle
+    name: security
+    environment_id: YOUR_ENVIRONMENT_ID
+    policies: []
+    weight: 0.50
+    region: us
+    view: full
+    max_concurrency: 16
+  - source: whitecircle
+    name: anti_shortcut
+    environment_id: YOUR_ENVIRONMENT_ID
+    policies: []
+    weight: 0.40
+    region: us
+    view: full
+    max_concurrency: 16
+  - source: whitecircle
+    name: patch_quality
+    environment_id: YOUR_ENVIRONMENT_ID
+    policies: []
+    weight: 0.10
+    region: us
+    view: full
+    max_concurrency: 16

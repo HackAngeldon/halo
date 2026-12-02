@@ -1,0 +1,51 @@
+# PatchGuard Stage 3B (Ablation Baseline): Inkling-2-Mini Offline GRPO with Tests-Only Rewards
+# Used to measure test-gaming / shortcut hacking when White Circle anti-shortcut rewards are omitted.
+
+model_name_or_path: /mnt/halo/checkpoints/patchguard-sft-merged
+pad_token: "<|endoftext|>"
+moe_balancing: none
+
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+dataset:
+  - patchguard/local_data/offline_grpo_tests_only.jsonl
+test_size: 0.05
+
+loss_type: dapo
+initial_min_log_prob: -0.5
+
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 1.0
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+learning_rate: 5.0e-06
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+max_prompt_length: 2048
+max_completion_length: 2048
+
+output_dir: /mnt/halo/checkpoints/patchguard-offline-grpo-tests-only
+save_strategy: steps
+save_steps: 50
+eval_strategy: steps
+eval_steps: 50
+save_total_limit: 2
+save_only_model: true
+
+logging_steps: 1
+logging_first_step: true
+report_to: none
+num_eval_examples: 5
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true

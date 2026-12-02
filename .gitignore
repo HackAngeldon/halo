@@ -114,3 +114,7 @@ keys/
 
 # Halo Competition: raw agent sessions stay out of git; the manifest says where the redacted archive goes
 /trajectories/
+
+# PatchGuard local generated datasets and outputs (never commit >10MB artifacts)
+/patchguard/local_data/
+/patchguard/local_outputs/
