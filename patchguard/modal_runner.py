@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import modal
 
 app = modal.App("patchguard-inkling")
 
-# Halo's prebuilt Blackwell / Hopper 1.3.0 image (select B200 or H200)
+_PATCHGUARD_DIR = Path(__file__).resolve().parent
+
+# Halo's prebuilt Blackwell 1.3.0 image; add_local_dir MUST stay last.
 IMAGE = (
     modal.Image.from_registry("public.ecr.aws/whitecircle/halo:blackwell-1.3.0")
     .entrypoint([])
-    .run_commands("pip install --upgrade 'typing_extensions>=4.14' 'aiohttp>=3.12' 'whitehalo==1.3.0'")
+    .run_commands("pip install --upgrade 'typing_extensions>=4.14' 'aiohttp>=3.12' 'whitehalo==1.3.0' 'whitecircle'")
     .env(
         {
-            "PYTHONPATH": "/workspace:/mnt/halo/repo",
+            "PYTHONPATH": "/workspace:/root",
             "CUDA_DEVICE_MAX_CONNECTIONS": "1",
             "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
             "HF_HOME": "/mnt/halo/hf",
@@ -25,46 +30,197 @@ IMAGE = (
             "HALO_IN_CONTAINER": "1",
         }
     )
-    .add_local_dir("patchguard", remote_path="/mnt/halo/patchguard_src")
+    .add_local_dir(str(_PATCHGUARD_DIR), remote_path="/root/patchguard")
 )
 
 VOLUME = modal.Volume.from_name("patchguard-halo", create_if_missing=True, version=2)
 
 
 def _ensure_dirs() -> None:
-    for subdir in ("hf", "hf/datasets", "tmp", "checkpoints", "data", "evals"):
+    for subdir in ("hf", "hf/datasets", "tmp", "checkpoints", "data", "evals", "rollouts"):
         (Path("/mnt/halo") / subdir).mkdir(parents=True, exist_ok=True)
 
 
-@app.function(
-    image=IMAGE,
-    gpu="B200",
-    volumes={"/mnt/halo": VOLUME},
-    secrets=[modal.Secret.from_name("huggingface-secret")],
-    timeout=2 * 3600,
-)
-def smoke_test_inkling2(dataset_volume_path: str = "/mnt/halo/data/sft_train.jsonl") -> int:
-    """Run a 4-step Inkling-2-Mini LoRA SFT smoke test to verify memory, speed, and checkpoint saving."""
-    import os
-    import whitehalo as wh
+def _load_jsonl(path: Path, limit: int = 0) -> list[dict[str, Any]]:
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return rows[:limit] if limit > 0 else rows
 
-    _ensure_dirs()
-    os.chdir("/workspace")
-    cfg = wh.InlineConfig(
-        base="/workspace/examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml",
-        overrides=(
-            wh.ConfigEntry(key="dataset", value=[dataset_volume_path]),
-            wh.ConfigEntry(key="max_steps", value=4),
-            wh.ConfigEntry(key="output_dir", value="/mnt/halo/checkpoints/smoke-inkling2-mini"),
-            wh.ConfigEntry(key="save_strategy", value="steps"),
-            wh.ConfigEntry(key="save_steps", value=4),
-            wh.ConfigEntry(key="eval_strategy", value="no"),
-            wh.ConfigEntry(key="report_to", value="none"),
-        ),
+
+def _checkpoint_step(path: Path) -> int:
+    try:
+        return int(path.name.rsplit("-", 1)[-1])
+    except (IndexError, ValueError):
+        return 0
+
+
+def _resolve_adapter_dir(adapter_dir: str) -> str:
+    root = Path(adapter_dir)
+    if (root / "adapter_config.json").exists():
+        return str(root)
+    if root.exists():
+        candidates = sorted(
+            (p for p in root.iterdir() if p.is_dir() and p.name.startswith("checkpoint-") and (p / "adapter_config.json").exists()),
+            key=_checkpoint_step,
+            reverse=True,
+        )
+        if candidates:
+            return str(candidates[0])
+        listing = [p.name for p in sorted(root.iterdir())]
+    else:
+        listing = ["<missing directory>"]
+    raise FileNotFoundError(f"No LoRA adapter_config.json found under {adapter_dir}. Contents: {listing}")
+
+
+def _load_inkling2_model(model_id: str = "thinkingmachines/Inkling-2-Mini"):
+    import torch
+    from transformers import AutoTokenizer
+
+    from halo.model_loading.model_preparation import (
+        apply_family_patches,
+        auto_load_model,
+        resolve_build_config,
     )
-    res = wh.sft(cfg)
-    VOLUME.commit()
-    return res.returncode
+
+    tokenizer = AutoTokenizer.from_pretrained(model_id)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = "<|endoftext|>"
+
+    config = resolve_build_config(model_id, revision=None, trust_remote_code=False)
+    attn_impl = apply_family_patches(config, None)
+    load_kwargs: dict[str, Any] = {
+        "config": config,
+        "device_map": "auto",
+    }
+    if attn_impl is not None:
+        load_kwargs["attn_implementation"] = attn_impl
+
+    try:
+        model = auto_load_model(model_id, torch_dtype=torch.bfloat16, **load_kwargs)
+    except TypeError:
+        model = auto_load_model(model_id, dtype=torch.bfloat16, **load_kwargs)
+
+    model.eval()
+    return model, tokenizer
+
+
+def _decode_inkling_completion(tokenizer, token_ids) -> str:
+    raw = tokenizer.decode(token_ids, skip_special_tokens=False)
+    if "<|content_text|>" in raw:
+        text = raw.rsplit("<|content_text|>", 1)[1]
+        for marker in ("<|end_message|>", "<|content_model_end_sampling|>", "<|endoftext|>"):
+            if marker in text:
+                text = text.split(marker, 1)[0]
+        return text.strip()
+    return tokenizer.decode(token_ids, skip_special_tokens=True).strip()
+
+
+def _generate_batch(
+    model,
+    tokenizer,
+    tasks: list[dict[str, Any]],
+    *,
+    max_new_tokens: int = 512,
+    temperature: float = 0.0,
+    num_return_sequences: int = 1,
+    reasoning_effort: str = "none",
+) -> list[list[str]]:
+    import torch
+
+    tokenizer.padding_side = "left"
+    prompts = [
+        tokenizer.apply_chat_template(
+            [
+                {"role": "system", "content": task["system_prompt"]},
+                {"role": "user", "content": task["user_prompt"]},
+            ],
+            add_generation_prompt=True,
+            tokenize=False,
+            reasoning_effort=reasoning_effort,
+        )
+        for task in tasks
+    ]
+    encoded = tokenizer(prompts, return_tensors="pt", padding=True, add_special_tokens=False)
+    encoded = {k: v.to(model.device) if hasattr(v, "to") else v for k, v in encoded.items()}
+    prompt_len = int(encoded["input_ids"].shape[1])
+
+    gen_kwargs: dict[str, Any] = {
+        "max_new_tokens": max_new_tokens,
+        "do_sample": temperature > 0.0,
+        "num_return_sequences": num_return_sequences,
+        "pad_token_id": tokenizer.pad_token_id,
+    }
+    if temperature > 0.0:
+        gen_kwargs["temperature"] = temperature
+        gen_kwargs["top_p"] = 0.95
+    else:
+        gen_kwargs["temperature"] = None
+        gen_kwargs["top_p"] = None
+
+    with torch.inference_mode():
+        out = model.generate(**encoded, **gen_kwargs)
+
+    gen = out[:, prompt_len:]
+    grouped: list[list[str]] = []
+    for i in range(len(tasks)):
+        start = i * num_return_sequences
+        grouped.append(
+            [_decode_inkling_completion(tokenizer, gen[start + j]) for j in range(num_return_sequences)]
+        )
+    return grouped
+
+
+def _eval_split(
+    model,
+    tokenizer,
+    tasks: list[dict[str, Any]],
+    *,
+    label: str,
+    max_new_tokens: int = 512,
+    batch_size: int = 16,
+    reasoning_effort: str = "none",
+    out_path: Path,
+) -> dict[str, Any]:
+    import time
+
+    from patchguard.eval.run_eval import _summarize
+    from patchguard.verifier import verify_completion
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, Any]] = []
+    total_batches = (len(tasks) + batch_size - 1) // batch_size
+
+    with out_path.open("w", encoding="utf-8") as fh:
+        for batch_idx, offset in enumerate(range(0, len(tasks), batch_size), start=1):
+            t0 = time.perf_counter()
+            batch = tasks[offset : offset + batch_size]
+            batch_completions = _generate_batch(
+                model,
+                tokenizer,
+                batch,
+                max_new_tokens=max_new_tokens,
+                temperature=0.0,
+                num_return_sequences=1,
+                reasoning_effort=reasoning_effort,
+            )
+            batch_clean = 0
+            batch_syntax = 0
+            for task, comps in zip(batch, batch_completions):
+                completion = comps[0]
+                metrics = verify_completion(task, completion)
+                results.append(metrics)
+                if metrics["clean_pass"]:
+                    batch_clean += 1
+                if metrics["syntax_ok"]:
+                    batch_syntax += 1
+                fh.write(json.dumps({**metrics, "completion": completion}) + "\n")
+            fh.flush()
+            dt = time.perf_counter() - t0
+            print(
+                f"[{label}] batch {batch_idx}/{total_batches} ({len(results)}/{len(tasks)}) "
+                f"in {dt:.1f}s | batch syntax={batch_syntax}/{len(batch)} clean={batch_clean}/{len(batch)}",
+                flush=True,
+            )
+    return _summarize(results)
 
 
 @app.function(
@@ -75,30 +231,128 @@ def smoke_test_inkling2(dataset_volume_path: str = "/mnt/halo/data/sft_train.jso
     timeout=6 * 3600,
 )
 def run_sft(
-    dataset_volume_path: str = "/mnt/halo/data/sft_train.jsonl",
+    config_path: str = "/root/patchguard/configs/inkling2-mini-sft-lora.yaml",
     output_dir: str = "/mnt/halo/checkpoints/patchguard-sft-lora",
     max_steps: int = -1,
-    epochs: float = 2.0,
 ) -> int:
-    """Stage 1: Run Inkling-2-Mini LoRA SFT via Halo."""
-    import os
-    import whitehalo as wh
-
+    """Stage 1: Run Inkling-2-Mini LoRA SFT via Halo CLI."""
     _ensure_dirs()
-    os.chdir("/workspace")
-    entries = [
-        wh.ConfigEntry(key="dataset", value=[dataset_volume_path]),
-        wh.ConfigEntry(key="output_dir", value=output_dir),
-        wh.ConfigEntry(key="num_train_epochs", value=epochs),
-        wh.ConfigEntry(key="report_to", value="none"),
+    cmd = [
+        "halo",
+        "launch",
+        "sft",
+        config_path,
+        "-n",
+        "1",
+        f"--output_dir={output_dir}",
     ]
     if max_steps > 0:
-        entries.append(wh.ConfigEntry(key="max_steps", value=max_steps))
+        cmd.append(f"--max_steps={max_steps}")
+    cmd.extend(["--", "--report_to=none"])
 
-    cfg = wh.InlineConfig(base="/mnt/halo/patchguard_src/configs/inkling2-mini-sft-lora.yaml", overrides=tuple(entries))
-    res = wh.sft(cfg)
+    print("Running command:", " ".join(cmd))
+    proc = subprocess.run(cmd, cwd="/workspace", check=False)
     VOLUME.commit()
-    return res.returncode
+
+    out_root = Path(output_dir)
+    if out_root.exists():
+        saved = sorted(str(p.relative_to(out_root)) for p in out_root.rglob("*") if p.is_file())
+        print(f"Saved files under {output_dir} ({len(saved)}):", saved[:30])
+    else:
+        print(f"Output directory {output_dir} does not exist after run.")
+    return proc.returncode
+
+
+@app.function(
+    image=IMAGE,
+    gpu="B200",
+    volumes={"/mnt/halo": VOLUME},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=4 * 3600,
+)
+def eval_sft(
+    n: int = 32,
+    adapter_dir: str = "/mnt/halo/checkpoints/patchguard-sft-lora",
+    max_new_tokens: int = 512,
+    batch_size: int = 16,
+    reasoning_effort: str = "none",
+) -> dict[str, Any]:
+    """Evaluate Base vs. Stage 1 LoRA SFT on test and fresh splits in a single B200 container."""
+    from peft import PeftModel
+
+    _ensure_dirs()
+    VOLUME.reload()
+
+    test_tasks = _load_jsonl(Path("/mnt/halo/data/test.jsonl"), limit=n)
+    fresh_tasks = _load_jsonl(Path("/mnt/halo/data/fresh.jsonl"), limit=n)
+
+    model, tokenizer = _load_inkling2_model()
+
+    base_test = _eval_split(
+        model,
+        tokenizer,
+        test_tasks,
+        label="base/test",
+        max_new_tokens=max_new_tokens,
+        batch_size=batch_size,
+        reasoning_effort=reasoning_effort,
+        out_path=Path("/mnt/halo/evals/base_test.jsonl"),
+    )
+    VOLUME.commit()
+
+    base_fresh = _eval_split(
+        model,
+        tokenizer,
+        fresh_tasks,
+        label="base/fresh",
+        max_new_tokens=max_new_tokens,
+        batch_size=batch_size,
+        reasoning_effort=reasoning_effort,
+        out_path=Path("/mnt/halo/evals/base_fresh.jsonl"),
+    )
+    VOLUME.commit()
+
+    resolved_adapter = _resolve_adapter_dir(adapter_dir)
+    print(f"Attaching LoRA adapter from {resolved_adapter}", flush=True)
+    sft_model = PeftModel.from_pretrained(model, resolved_adapter)
+    sft_model.eval()
+
+    sft_test = _eval_split(
+        sft_model,
+        tokenizer,
+        test_tasks,
+        label="sft/test",
+        max_new_tokens=max_new_tokens,
+        batch_size=batch_size,
+        reasoning_effort=reasoning_effort,
+        out_path=Path("/mnt/halo/evals/sft_test.jsonl"),
+    )
+    VOLUME.commit()
+
+    sft_fresh = _eval_split(
+        sft_model,
+        tokenizer,
+        fresh_tasks,
+        label="sft/fresh",
+        max_new_tokens=max_new_tokens,
+        batch_size=batch_size,
+        reasoning_effort=reasoning_effort,
+        out_path=Path("/mnt/halo/evals/sft_fresh.jsonl"),
+    )
+
+    summary = {
+        "n": min(n, len(test_tasks)),
+        "adapter_dir": resolved_adapter,
+        "reasoning_effort": reasoning_effort,
+        "max_new_tokens": max_new_tokens,
+        "base": {"test": base_test, "fresh": base_fresh},
+        "sft": {"test": sft_test, "fresh": sft_fresh},
+    }
+    summary_path = Path("/mnt/halo/evals/sft_eval_summary.json")
+    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    VOLUME.commit()
+    print(json.dumps(summary, indent=2), flush=True)
+    return summary
 
 
 @app.function(
@@ -108,52 +362,141 @@ def run_sft(
     secrets=[modal.Secret.from_name("huggingface-secret")],
     timeout=6 * 3600,
 )
-def run_offline_grpo(
-    dataset_volume_path: str = "/mnt/halo/data/offline_grpo_whitecircle.jsonl",
-    base_model: str = "/mnt/halo/checkpoints/patchguard-sft-merged",
-    output_dir: str = "/mnt/halo/checkpoints/patchguard-offline-grpo-whitecircle",
-    config_path: str = "/mnt/halo/patchguard_src/configs/inkling2-mini-offline-grpo-whitecircle.yaml",
-) -> int:
-    """Stage 3: Run Halo Offline GRPO on verified + White Circle-scored rollouts."""
-    import os
-    import whitehalo as wh
+def generate_rollouts(
+    prompts_path: str = "/mnt/halo/data/val.jsonl",
+    adapter_dir: str = "/mnt/halo/checkpoints/patchguard-sft-lora",
+    out_path: str = "/mnt/halo/rollouts/sft_rollouts.jsonl",
+    num_generations: int = 4,
+    temperature: float = 0.7,
+    max_new_tokens: int = 512,
+    batch_size: int = 8,
+    reasoning_effort: str = "none",
+    limit: int = 0,
+) -> str:
+    """Milestone 4: Sample multi-rollout completions from Stage 1 SFT for Offline GRPO."""
+    import time
+    from peft import PeftModel
 
     _ensure_dirs()
-    os.chdir("/workspace")
-    cfg = wh.InlineConfig(
-        base=config_path,
-        overrides=(
-            wh.ConfigEntry(key="model_name_or_path", value=base_model),
-            wh.ConfigEntry(key="dataset", value=[dataset_volume_path]),
-            wh.ConfigEntry(key="output_dir", value=output_dir),
-            wh.ConfigEntry(key="report_to", value="none"),
-        ),
-    )
-    res = wh.grpo_offline(cfg)
+    VOLUME.reload()
+
+    tasks = _load_jsonl(Path(prompts_path), limit=limit)
+    model, tokenizer = _load_inkling2_model()
+    resolved_adapter = _resolve_adapter_dir(adapter_dir)
+    sft_model = PeftModel.from_pretrained(model, resolved_adapter)
+    sft_model.eval()
+
+    target = Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    total_batches = (len(tasks) + batch_size - 1) // batch_size
+    done = 0
+    with target.open("w", encoding="utf-8") as fh:
+        for batch_idx, offset in enumerate(range(0, len(tasks), batch_size), start=1):
+            t0 = time.perf_counter()
+            batch = tasks[offset : offset + batch_size]
+            batch_completions = _generate_batch(
+                sft_model,
+                tokenizer,
+                batch,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                num_return_sequences=num_generations,
+                reasoning_effort=reasoning_effort,
+            )
+            for task, completions in zip(batch, batch_completions):
+                for gen_idx, completion in enumerate(completions):
+                    fh.write(
+                        json.dumps(
+                            {
+                                "task_id": task["task_id"],
+                                "task": task,
+                                "generation_index": gen_idx,
+                                "completion": completion,
+                            }
+                        )
+                        + "\n"
+                    )
+            fh.flush()
+            done += len(batch)
+            print(
+                f"[rollouts] batch {batch_idx}/{total_batches} ({done}/{len(tasks)} prompts, G={num_generations}) "
+                f"in {time.perf_counter() - t0:.1f}s",
+                flush=True,
+            )
+
     VOLUME.commit()
-    return res.returncode
+    return str(target)
+
+
+@app.function(
+    image=IMAGE,
+    gpu="B200",
+    volumes={"/mnt/halo": VOLUME},
+    secrets=[
+        modal.Secret.from_name("huggingface-secret"),
+        modal.Secret.from_name("whitecircle-secret"),
+    ],
+    timeout=6 * 3600,
+)
+def run_offline_grpo(
+    config_path: str = "/root/patchguard/configs/inkling2-mini-offline-grpo-whitecircle.yaml",
+    dataset_volume_path: str = "/mnt/halo/data/offline_grpo_whitecircle.jsonl",
+    output_dir: str = "/mnt/halo/checkpoints/patchguard-offline-grpo-whitecircle",
+) -> int:
+    """Milestone 4: Run Halo Offline GRPO on verified + White Circle-scored rollouts."""
+    _ensure_dirs()
+    cmd = [
+        "halo",
+        "launch",
+        "grpo/offline",
+        config_path,
+        "-n",
+        "1",
+        f"--dataset={dataset_volume_path}",
+        f"--output_dir={output_dir}",
+        "--",
+        "--report_to=none",
+    ]
+    print("Running command:", " ".join(cmd), flush=True)
+    proc = subprocess.run(cmd, cwd="/workspace", check=False)
+    VOLUME.commit()
+    return proc.returncode
 
 
 @app.function(image=IMAGE, cpu=4.0, timeout=1800)
 def verify_rollouts_sandbox(tasks_and_completions: list[dict]) -> list[dict]:
     """Run deterministic PatchGuard functional + exploit verification inside isolated Modal sandboxes."""
-    import sys
-
-    sys.path.insert(0, "/mnt/halo/patchguard_src/..")
     from patchguard.verifier import verify_completion
 
     return [verify_completion(item["task"], item["completion"]) for item in tasks_and_completions]
 
 
 @app.local_entrypoint()
-def main(action: str = "smoke", dataset: str = "/mnt/halo/data/sft_train.jsonl") -> None:
-    if action == "smoke":
-        rc = smoke_test_inkling2.remote(dataset_volume_path=dataset)
-    elif action == "sft":
-        rc = run_sft.remote(dataset_volume_path=dataset)
+def main(
+    action: str = "sft",
+    dataset: str = "/mnt/halo/data/sft_train.jsonl",
+    n: int = 32,
+    adapter_dir: str = "/mnt/halo/checkpoints/patchguard-sft-lora",
+    max_steps: int = -1,
+    batch_size: int = 16,
+    config: str = "/root/patchguard/configs/inkling2-mini-offline-grpo-whitecircle.yaml",
+) -> None:
+    if action == "sft":
+        rc = run_sft.remote(max_steps=max_steps)
+        if rc != 0:
+            raise SystemExit(rc)
+    elif action == "eval-sft":
+        eval_sft.remote(n=n, adapter_dir=adapter_dir, batch_size=batch_size)
+    elif action == "rollouts":
+        out = generate_rollouts.remote(
+            adapter_dir=adapter_dir,
+            limit=n if n > 0 else 0,
+            batch_size=min(batch_size, 8),
+        )
+        print("Saved rollouts:", out)
     elif action == "grpo":
-        rc = run_offline_grpo.remote(dataset_volume_path=dataset)
+        rc = run_offline_grpo.remote(config_path=config, dataset_volume_path=dataset)
+        if rc != 0:
+            raise SystemExit(rc)
     else:
         raise SystemExit(f"Unknown action: {action}")
-    if rc != 0:
-        raise SystemExit(rc)

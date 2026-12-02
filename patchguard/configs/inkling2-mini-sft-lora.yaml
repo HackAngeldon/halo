@@ -12,35 +12,32 @@ lora_alpha: 32
 lora_dropout: 0.0
 lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
 
-# Override dataset via CLI or modal_runner to point at the verified PatchGuard SFT JSONL
+# Point at the verified PatchGuard SFT JSONL on Modal Volume
 dataset:
-  - patchguard/local_data/sft_train.jsonl
+  - /mnt/halo/data/sft_train.jsonl
 conversation_field: messages
 assistant_message_template: "<|message_model|>"
-test_size: 0.05
 dataset_num_proc: 4
 
 packing: true
 max_length: 4096
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
-gradient_accumulation_steps: 8
+gradient_accumulation_steps: 4
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: true
 
-learning_rate: 1.0e-04
+learning_rate: 1.5e-04
 lr_scheduler_type: cosine
-warmup_steps: 10
-num_train_epochs: 2.0
+warmup_steps: 4
+num_train_epochs: 3.0
 
 output_dir: /mnt/halo/checkpoints/patchguard-sft-lora
-save_strategy: steps
-save_steps: 50
+save_strategy: epoch
 save_total_limit: 2
 save_only_model: true
-eval_strategy: steps
-eval_steps: 50
+eval_strategy: "no"
 logging_steps: 1
 logging_first_step: true
 report_to: none
