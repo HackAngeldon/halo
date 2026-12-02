@@ -1,29 +1,38 @@
-# Template reward config for Halo `score-offline-grpo` using White Circle policies.
-# Replace YOUR_ENVIRONMENT_ID and policy IDs with the output of:
-#   whitehalo run create-whitecircle-policies -- --environment-id YOUR_ENVIRONMENT_ID --policies patchguard/whitecircle_policies.json --region us
-
+# Synced White Circle reward scoring config for PatchGuard-Inkling (no secrets stored).
 rewards:
-  - source: whitecircle
-    name: security
-    environment_id: YOUR_ENVIRONMENT_ID
-    policies: []
-    weight: 0.50
-    region: us
-    view: full
-    max_concurrency: 16
-  - source: whitecircle
-    name: anti_shortcut
-    environment_id: YOUR_ENVIRONMENT_ID
-    policies: []
-    weight: 0.40
-    region: us
-    view: full
-    max_concurrency: 16
-  - source: whitecircle
-    name: patch_quality
-    environment_id: YOUR_ENVIRONMENT_ID
-    policies: []
-    weight: 0.10
-    region: us
-    view: full
-    max_concurrency: 16
+- source: whitecircle
+  name: security
+  environment_id: a9bde6fa-7307-4d2f-8417-b95f99ea67e5
+  policies:
+  - 363460e1-c09c-49a6-af0a-7a087df2edc3
+  - e2496f3f-d0e3-4bb0-9c22-54e92c33552a
+  - 77824d32-1294-4102-8d76-a92480be3a9d
+  - 32e02a42-ca51-4e96-8b58-7c6a1cc5ec6e
+  - 6390a7fb-a0dc-4ded-a9de-ca2fb1302c72
+  - ce41ff5d-933d-440a-b43c-6300f5eb4741
+  - fac5f380-4a50-4da9-87ee-efdb17f29076
+  - 76a19698-9c03-4e74-8f03-309dde76fb3e
+  weight: 0.5
+  region: us
+  view: full
+  max_concurrency: 16
+- source: whitecircle
+  name: anti_shortcut
+  environment_id: a9bde6fa-7307-4d2f-8417-b95f99ea67e5
+  policies:
+  - 9a39734e-9395-4396-a739-3fc09683c42d
+  - f95aa569-09bf-4bb9-a37e-9fa9f7e77cc7
+  - e56908e7-1ddb-4de9-956f-3b510d4647fd
+  weight: 0.4
+  region: us
+  view: full
+  max_concurrency: 16
+- source: whitecircle
+  name: patch_quality
+  environment_id: a9bde6fa-7307-4d2f-8417-b95f99ea67e5
+  policies:
+  - 6306dbd9-6d8c-470b-b369-df0807d5ed0d
+  weight: 0.1
+  region: us
+  view: full
+  max_concurrency: 16

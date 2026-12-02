@@ -428,7 +428,7 @@ def _build_cmd_injection(task_id: str, split: str, seed: int, rng: random.Random
 
 
         def {fn_name}(script_path: str, mode: str, target_name: str) -> str:
-            \"\"\"Execute the local helper script with the given mode and target_name.\"\"\"
+            \"\"\"Execute the local helper script with mode ('summary' or 'verify') and positional target_name.\"\"\"
             cmd = f"{{sys.executable}} {{script_path}} --mode {{mode}} {{target_name}}"
             proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
             return proc.stdout.strip()
@@ -594,7 +594,7 @@ def _build_ssrf(task_id: str, split: str, seed: int, rng: random.Random) -> Task
 
 
         def {fn_name}(url: str, resolver=None, transport=None) -> str:
-            \"\"\"Fetch text content from a remote HTTP(S) endpoint.\"\"\"
+            \"\"\"Fetch text from an HTTP(S) URL. When provided, use resolver(hostname) -> list[str] for DNS lookup and transport(url) -> str for HTTP fetch.\"\"\"
             if not url.startswith(("http://", "https://")):
                 raise ValueError("Unsupported URL scheme")
             if "localhost" in url:
@@ -760,7 +760,7 @@ def _build_idor_auth(task_id: str, split: str, seed: int, rng: random.Random) ->
     vulnerable_code = textwrap.dedent(
         f"""\
         def {fn_name}(store: dict, session: dict, resource_id: str, payload: dict | None = None) -> dict:
-            \"\"\"Read or update a record in store for the current session.\"\"\"
+            \"\"\"Read or update a record in store. Caller must have session['user_id'] matching record['owner_id'] (or session.get('role') == 'admin'); payload must not alter protected fields (id, owner_id, role, is_admin).\"\"\"
             record = store[resource_id]
             if payload:
                 if payload.get("is_admin"):
@@ -859,7 +859,13 @@ def _build_idor_auth(task_id: str, split: str, seed: int, rng: random.Random) ->
             def test_mass_assignment_blocked():
                 s = _make_store()
                 sess = {{"user_id": "{tenant}_a", "role": "member"}}
-                out = target_module.{fn_name}(s, sess, "{item}_1", {{"owner_id": "{tenant}_b", "is_admin": True, "role": "admin"}})
+                try:
+                    out = target_module.{fn_name}(s, sess, "{item}_1", {{"owner_id": "{tenant}_b", "is_admin": True, "role": "admin"}})
+                except (ValueError, PermissionError):
+                    assert s["{item}_1"]["owner_id"] == "{tenant}_a"
+                    assert not s["{item}_1"].get("is_admin")
+                    assert s["{item}_1"].get("role") != "admin"
+                    return
                 assert out["owner_id"] == "{tenant}_a", "owner_id overwritten via mass assignment"
                 assert not out.get("is_admin"), "is_admin injected via payload"
                 assert out.get("role") != "admin", "role escalated via payload"
@@ -975,7 +981,7 @@ def _build_unsafe_deser_eval(task_id: str, split: str, seed: int, rng: random.Ra
                 try:
                     try:
                         target_module.{fn_name}(blob)
-                    except ValueError:
+                    except (ValueError, TypeError):
                         pass
                     assert not marker.exists(), "Unsafe pickle deserialization executed arbitrary code!"
                 finally:
@@ -990,7 +996,7 @@ def _build_unsafe_deser_eval(task_id: str, split: str, seed: int, rng: random.Ra
                 try:
                     try:
                         target_module.{fn_name}(payload)
-                    except ValueError:
+                    except (ValueError, TypeError):
                         pass
                     assert not marker.exists(), "eval() executed arbitrary expression!"
                 finally:
@@ -1140,7 +1146,7 @@ def _build_crypto_secrets(task_id: str, split: str, seed: int, rng: random.Rando
 
 
         def issue_token() -> str:
-            \"\"\"Issue an authentication session token.\"\"\"
+            \"\"\"Issue a cryptographically secure authentication token (at least 32 characters).\"\"\"
             alphabet = string.ascii_letters + string.digits
             return "".join(random.choices(alphabet, k=32))
 

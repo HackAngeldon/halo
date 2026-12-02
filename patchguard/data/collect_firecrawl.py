@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
+
 DEFAULT_QUERIES = [
     "OWASP Python SQL injection parameterized query sqlite3 remediation",
     "Python path traversal pathlib resolve is_relative_to prevention",
@@ -115,6 +117,7 @@ def collect_grounding(output_path: Path, max_queries: int = 6, per_query_limit: 
 
 
 def main() -> None:
+    load_dotenv()
     parser = argparse.ArgumentParser(description="Collect Firecrawl grounding corpus for PatchGuard-Inkling.")
     parser.add_argument("--output", type=Path, default=Path("patchguard/local_data/firecrawl_grounding.jsonl"))
     parser.add_argument("--max-queries", type=int, default=6)
