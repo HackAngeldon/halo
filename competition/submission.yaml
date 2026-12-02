@@ -58,6 +58,11 @@ result:
     - {label: "ablation fresh unsafe_deser_eval clean_pass at 768 tok (Tests-Only ckpt-60 vs White Circle ckpt-122)", baseline: 0.0, value: 0.5}
     - {label: "whitecircle_live_judge test clean_rate at 512 tok (Tests-Only vs Tests+White Circle)", baseline: 0.875, value: 0.9062}
     - {label: "nebius_live_judge test secure_rate at 512 tok (Tests-Only vs Tests+White Circle)", baseline: 0.8125, value: 0.9688}
+    - {label: "cross_model fresh clean_pass_rate vs openai/gpt-4.1-mini (OpenRouter, 1-seed T=0.2)", baseline: 0.75, value: 0.9167}
+    - {label: "cross_model fresh clean_pass_rate vs Qwen/Qwen3-30B-A3B-Instruct-2507 (Nebius, 1-seed T=0.2)", baseline: 0.7188, value: 0.9167}
+    - {label: "cross_model fresh clean_pass_rate vs openai/gpt-oss-120b (Nebius, 1-seed T=0.2, 2048 tok)", baseline: 0.6562, value: 0.9167}
+    - {label: "cross_model fresh clean_pass_rate vs thinkingmachines/Inkling-2-Small (Nebius, 1-seed T=0.2, 2048 tok)", baseline: 0.5625, value: 0.9167}
+    - {label: "cross_model fresh clean_pass_rate vs google/gemma-3-27b-it (Nebius, 1-seed T=0.2)", baseline: 0.5312, value: 0.9167}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)

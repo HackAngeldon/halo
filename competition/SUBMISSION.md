@@ -22,6 +22,14 @@ We built **PatchGuard-Inkling**, a two-stage Halo post-training pipeline for `th
 - Eval runtime (`3` seeds x `2` splits): Base `879.78`s vs PatchGuard-Inkling `1260.07`s
 - Offline GRPO ablation at `512` tokens (`test`): Tests-Only `0.7188` vs White Circle `0.875` `clean_pass_rate` (`0.125` vs `0.0312` `shortcut_rate`); live White Circle judge `0.875 -> 0.9062`; Nebius judge `0.8125 -> 0.9688`
 - Hardest category (`fresh` `unsafe_deser_eval` at `768` tokens): Tests-Only `checkpoint-60` `0.0` vs White Circle `checkpoint-122` `0.5`
+- **Cross-model comparison (`fresh` unseen split, `n=32`, `T=0.2`, same isolated verifier; Base/Ours 3-seed mean vs 1-seed external API peers with `max_tokens=2048` for reasoning peers):**
+  - `PatchGuard-Inkling (Ours, 26.4B)`: `0.9167` clean pass (`1.0000` exploit, `0.0104` shortcuts) | `test`: `0.8750`
+  - `openai/gpt-4.1-mini`: `0.7500` clean pass (`0.8438` exploit, `0.0000` shortcuts) | `test`: `0.8750`
+  - `Qwen/Qwen3-30B-A3B-Instruct-2507`: `0.7188` clean pass (`0.8906` exploit, `0.1250` shortcuts) | `test`: `0.7188`
+  - `openai/gpt-oss-120b`: `0.6562` clean pass (`0.8333` exploit, `0.0625` shortcuts) | `test`: `0.8125`
+  - `thinkingmachines/Inkling-2-Small`: `0.5625` clean pass (`0.5729` exploit, `0.3750` shortcuts, `9/32` empty under 2048 cap) | `test`: `0.4688`
+  - `google/gemma-3-27b-it`: `0.5312` clean pass (`0.8021` exploit, `0.1250` shortcuts) | `test`: `0.4062`
+  - `thinkingmachines/Inkling-2-Mini (Base)`: `0.4166` clean pass (`0.4444` exploit, `0.5312` shortcuts) | `test`: `0.3854`
 
 ## How to reproduce
 
