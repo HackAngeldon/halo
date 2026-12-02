@@ -49,8 +49,8 @@ Evaluated on synthetic single-module Python tasks across 8 CWE families (`sqli`,
 
 ## Links
 
-- Writeup & interactive demo (Lovable): `https://patchguard-research-atlas.lovable.app`
-- Live zero-login inference API (Modal B200 + White Circle): `https://hackangeldon--patchguard-live-api-fastapi-app.us-east.modal.run`
+- Writeup & interactive demo + Live Playground (Lovable): `https://patchguard-research-atlas.lovable.app`
+- Live zero-login inference, Nebius security brief & GitHub AST triage API (Modal B200 + White Circle + Nebius): `https://hackangeldon--patchguard-live-api-fastapi-app.us-east.modal.run`
 - Model weights (Hugging Face): `https://huggingface.co/dehackangel/patchguard-inkling-2-mini`
 - Dataset & trajectories (Hugging Face): `https://huggingface.co/datasets/dehackangel/patchguard-inkling-data`
 - Redacted agent trajectories: `https://huggingface.co/datasets/dehackangel/patchguard-inkling-data/resolve/main/trajectories.tar.gz`
