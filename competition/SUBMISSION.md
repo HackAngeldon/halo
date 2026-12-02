@@ -53,6 +53,7 @@ Evaluated on synthetic single-module Python tasks across 8 CWE families (`sqli`,
 - Model weights (Hugging Face): `https://huggingface.co/dehackangel/patchguard-inkling-2-mini`
 - Dataset & trajectories (Hugging Face): `https://huggingface.co/datasets/dehackangel/patchguard-inkling-data`
 - Redacted agent trajectories: `https://huggingface.co/datasets/dehackangel/patchguard-inkling-data/resolve/main/trajectories.tar.gz`
+- Public X announcement post: `https://x.com/dehackangel/status/2128134874376679787`
 
 ## Acknowledgment
 

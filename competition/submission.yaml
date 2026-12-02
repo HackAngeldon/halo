@@ -91,7 +91,7 @@ finetune:
     - "firecrawl: web-search+alexandria+research"
   eval_command: "python -m patchguard.eval.run_eval --model dehackangel/patchguard-inkling-2-mini --n 32 --seeds 42 43 44 --temperature 0.2 --max-new-tokens 768 --batch-size 16 --reasoning-effort none --output-dir eval_out"
   eval_data: "dehackangel/patchguard-inkling-data"
-  post: ""
+  post: "https://x.com/dehackangel/status/2128134874376679787"
 
 # ------------------------------------------------------------------------------------------------------------
 # 6. Best-use tracks                                                               (anything in partner_tracks)
@@ -106,7 +106,7 @@ partner:
 # 7. Which submission is judged, and the rest                                                   (every track)
 # ------------------------------------------------------------------------------------------------------------
 
-final_review: false
+final_review: true
 trajectories:
   - "https://huggingface.co/datasets/dehackangel/patchguard-inkling-data/resolve/main/trajectories.tar.gz"
 builds_on: []
