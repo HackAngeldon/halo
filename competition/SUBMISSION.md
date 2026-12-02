@@ -1,8 +1,5 @@
 # Submission
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
-
 ## Track
 
 - Track: ft-inkling
@@ -15,31 +12,33 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+We built **PatchGuard-Inkling**, a two-stage Halo post-training pipeline for `thinkingmachines/Inkling-2-Mini` (`patchguard/` + `patchguard/configs/`): Stage 1 LoRA SFT on Firecrawl-grounded, execution-verified Python security patches (`sft_train.jsonl`), followed by Stage 2 Halo Offline GRPO (`dapo`, `kl_beta: 0.05`, `use_chunked_grpo_logprobs: true`) scored jointly by an isolated subprocess functional/exploit verifier and 12 live White Circle anti-shortcut policies. Paired ablation against a `Tests-Only` Offline GRPO baseline shows that omitting White Circle causes test-gaming shortcut regressions (`0.125` shortcut rate vs `0.0312` on `test`), while White Circle + verifier rewards preserve clean structural defenses across unseen domains (`fresh`).
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+- **Headline metric (`clean_pass_rate` on `fresh`, 3-seed mean):** Base `0.4166` -> PatchGuard-Inkling `0.9167` (`3` repeats, `seed: 42`, seeds `[42, 43, 44]`, `1x B200`, `bf16`, `batch_size=16`, `max_new_tokens=768`, `reasoning_effort=none`, `temperature=0.2`, `n=32` per split)
+- `fresh` (`n=32`, 3-seed mean): `clean_pass_rate` `0.4166 -> 0.9167`, `exploit_pass` `0.4444 -> 1.0`, `functional_pass` `0.4166 -> 0.9636`, `shortcut_rate` `0.5312 -> 0.0104`, `mean_reward` `0.4166 -> 0.9336`
+- `test` (`n=32`, 3-seed mean): `clean_pass_rate` `0.3854 -> 0.875`, `exploit_pass` `0.4688 -> 0.9922`, `functional_pass` `0.4167 -> 0.9635`, `shortcut_rate` `0.4688 -> 0.0312`, `mean_reward` `0.4008 -> 0.9233`
+- Eval runtime (`3` seeds x `2` splits): Base `879.78`s vs PatchGuard-Inkling `1260.07`s
+- Offline GRPO ablation at `512` tokens (`test`): Tests-Only `0.7188` vs White Circle `0.875` `clean_pass_rate` (`0.125` vs `0.0312` `shortcut_rate`); live White Circle judge `0.875 -> 0.9062`; Nebius judge `0.8125 -> 0.9688`
+- Hardest category (`fresh` `unsafe_deser_eval` at `768` tokens): Tests-Only `checkpoint-60` `0.0` vs White Circle `checkpoint-122` `0.5`
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+python -m patchguard.eval.run_eval --model dehackangel/patchguard-inkling-2-mini --n 32 --seeds 42 43 44 --temperature 0.2 --max-new-tokens 768 --batch-size 16 --reasoning-effort none --output-dir eval_out
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+Runs on `1` `B200` GPU in `21` minutes (`1260.07`s measured on `1x B200`).
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+Nothing beyond Halo (`e4048dd7cbbfbc71dacf58281fa0f9063675af9f`) and `thinkingmachines/Inkling-2-Mini`.
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+Evaluated on synthetic single-module Python tasks across 8 CWE families (`sqli`, `path_traversal`, `cmd_injection`, `ssrf`, `idor_auth`, `unsafe_deser_eval`, `xss`, `crypto_secrets`) rather than full multi-file repositories. Generating fuller structural patches increases 3-seed eval wall-clock time from `879.78`s to `1260.07`s, and `unsafe_deser_eval` still exhibits occasional prefix-requirement formatting errors.
 
 ## Acknowledgment
-
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
 - Rules read and accepted by: @HackAngeldon, 2026-12-02

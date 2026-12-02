@@ -618,6 +618,222 @@ def eval_grpo_ablation(
     return summary
 
 
+@app.function(
+    image=IMAGE,
+    gpu="B200",
+    volumes={"/mnt/halo": VOLUME},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=4 * 3600,
+)
+def eval_ckpt_selection(
+    n: int = 32,
+    merged_base: str = "/mnt/halo/checkpoints/patchguard-sft-merged",
+    max_new_tokens: int = 768,
+    batch_size: int = 16,
+    reasoning_effort: str = "none",
+) -> dict[str, Any]:
+    """Evaluate candidate GRPO checkpoints at max_new_tokens=768 to select best generalizing checkpoint."""
+    import torch
+    from peft import PeftModel
+
+    _ensure_dirs()
+    VOLUME.reload()
+
+    test_tasks = _load_jsonl(Path("/mnt/halo/data/test.jsonl"), limit=n)
+    fresh_tasks = _load_jsonl(Path("/mnt/halo/data/fresh.jsonl"), limit=n)
+
+    candidates = [
+        ("whitecircle_ckpt61", "/mnt/halo/checkpoints/patchguard-offline-grpo-whitecircle/checkpoint-61"),
+        ("whitecircle_ckpt122", "/mnt/halo/checkpoints/patchguard-offline-grpo-whitecircle/checkpoint-122"),
+        ("tests_only_ckpt60", "/mnt/halo/checkpoints/patchguard-offline-grpo-tests-only/checkpoint-60"),
+    ]
+
+    base_model, tokenizer = _load_inkling2_model(merged_base)
+    results: dict[str, Any] = {
+        "n": min(n, len(test_tasks)),
+        "max_new_tokens": max_new_tokens,
+        "batch_size": batch_size,
+        "reasoning_effort": reasoning_effort,
+        "candidates": {},
+    }
+
+    for name, adapter_path in candidates:
+        resolved = _resolve_adapter_dir(adapter_path)
+        print(f"[ckpt-sel] Attaching {name} from {resolved}", flush=True)
+        peft_model = PeftModel.from_pretrained(base_model, resolved)
+        peft_model.eval()
+
+        test_sum = _eval_split(
+            peft_model,
+            tokenizer,
+            test_tasks,
+            label=f"{name}/test",
+            max_new_tokens=max_new_tokens,
+            batch_size=batch_size,
+            reasoning_effort=reasoning_effort,
+            out_path=Path(f"/mnt/halo/evals/sel_{name}_test.jsonl"),
+        )
+        fresh_sum = _eval_split(
+            peft_model,
+            tokenizer,
+            fresh_tasks,
+            label=f"{name}/fresh",
+            max_new_tokens=max_new_tokens,
+            batch_size=batch_size,
+            reasoning_effort=reasoning_effort,
+            out_path=Path(f"/mnt/halo/evals/sel_{name}_fresh.jsonl"),
+        )
+        results["candidates"][name] = {
+            "adapter_path": resolved,
+            "test": test_sum,
+            "fresh": fresh_sum,
+        }
+        VOLUME.commit()
+
+        base_model = peft_model.unload()
+        del peft_model
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    out_path = Path("/mnt/halo/evals/ckpt_selection_768.json")
+    out_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    VOLUME.commit()
+    print(json.dumps(results, indent=2), flush=True)
+    return results
+
+
+@app.function(
+    image=IMAGE,
+    gpu="B200",
+    volumes={"/mnt/halo": VOLUME},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=3600,
+)
+def merge_and_push_final(
+    adapter_path: str,
+    merged_base: str = "/mnt/halo/checkpoints/patchguard-sft-merged",
+    out_dir: str = "/mnt/halo/checkpoints/patchguard-inkling-final",
+    hf_repo_id: str = "dehackangel/patchguard-inkling-2-mini",
+    adapters_repo_id: str = "dehackangel/patchguard-inkling-2-mini-adapters",
+    private: bool = True,
+) -> dict[str, Any]:
+    """Merge winning GRPO LoRA adapter into PatchGuard SFT merged base and push to HuggingFace."""
+    import os
+    from huggingface_hub import HfApi
+
+    _ensure_dirs()
+    VOLUME.reload()
+
+    resolved_adapter = _resolve_adapter_dir(adapter_path)
+    cmd = [
+        "python",
+        "scripts/after_training/merge_peft_adapters.py",
+        "--adapter_dir",
+        resolved_adapter,
+        "--output_dir",
+        out_dir,
+        "--dtype",
+        "bfloat16",
+        "--device_map",
+        "auto",
+    ]
+    print("Running command:", " ".join(cmd), flush=True)
+    proc = subprocess.run(cmd, cwd="/workspace", check=False)
+    VOLUME.commit()
+    if proc.returncode != 0:
+        raise RuntimeError(f"merge_peft_adapters.py exited with {proc.returncode}")
+
+    token = os.environ["HF_TOKEN"]
+    api = HfApi(token=token)
+    api.create_repo(repo_id=hf_repo_id, repo_type="model", private=private, exist_ok=True)
+    api.upload_folder(
+        folder_path=out_dir,
+        repo_id=hf_repo_id,
+        repo_type="model",
+        commit_message=f"Upload PatchGuard-Inkling-2-Mini merged bf16 model ({resolved_adapter})",
+    )
+    model_info = api.repo_info(repo_id=hf_repo_id, repo_type="model")
+
+    api.create_repo(repo_id=adapters_repo_id, repo_type="model", private=private, exist_ok=True)
+    adapter_uploads = {
+        "stage1_sft": _resolve_adapter_dir("/mnt/halo/checkpoints/patchguard-sft-lora"),
+        "grpo_tests_only": _resolve_adapter_dir("/mnt/halo/checkpoints/patchguard-offline-grpo-tests-only"),
+        "grpo_whitecircle_winner": resolved_adapter,
+    }
+    for subdir, local_dir in adapter_uploads.items():
+        api.upload_folder(
+            folder_path=local_dir,
+            path_in_repo=subdir,
+            repo_id=adapters_repo_id,
+            repo_type="model",
+            commit_message=f"Upload PatchGuard LoRA adapter ({subdir})",
+        )
+    adapters_info = api.repo_info(repo_id=adapters_repo_id, repo_type="model")
+
+    out = {
+        "resolved_adapter": resolved_adapter,
+        "merged_base": merged_base,
+        "out_dir": out_dir,
+        "model_repo": model_info.id,
+        "model_private": model_info.private,
+        "adapters_repo": adapters_info.id,
+        "adapters_private": adapters_info.private,
+    }
+    print(json.dumps(out, indent=2), flush=True)
+    return out
+
+
+@app.function(
+    image=IMAGE,
+    gpu="B200",
+    volumes={"/mnt/halo": VOLUME},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=4 * 3600,
+)
+def run_official_eval(
+    model_path: str,
+    out_dir: str,
+    n: int = 32,
+    seeds: str = "42 43 44",
+    temperature: float = 0.2,
+    max_new_tokens: int = 768,
+    batch_size: int = 16,
+) -> int:
+    """Run the reproducible patchguard.eval.run_eval entrypoint inside Halo 1.3.0 on 1x B200."""
+    _ensure_dirs()
+    VOLUME.reload()
+    seed_args = seeds.replace(",", " ").split()
+    cmd = [
+        "python",
+        "-m",
+        "patchguard.eval.run_eval",
+        "--model",
+        model_path,
+        "--test-file",
+        "/mnt/halo/data/test.jsonl",
+        "--fresh-file",
+        "/mnt/halo/data/fresh.jsonl",
+        "--n",
+        str(n),
+        "--seeds",
+        *seed_args,
+        "--temperature",
+        str(temperature),
+        "--max-new-tokens",
+        str(max_new_tokens),
+        "--batch-size",
+        str(batch_size),
+        "--reasoning-effort",
+        "none",
+        "--output-dir",
+        out_dir,
+    ]
+    print("Running command:", " ".join(cmd), flush=True)
+    proc = subprocess.run(cmd, cwd="/workspace", check=False)
+    VOLUME.commit()
+    return proc.returncode
+
+
 @app.function(image=IMAGE, cpu=4.0, timeout=1800)
 def verify_rollouts_sandbox(tasks_and_completions: list[dict]) -> list[dict]:
     """Run deterministic PatchGuard functional + exploit verification inside isolated Modal sandboxes."""
@@ -632,6 +848,8 @@ def main(
     dataset: str = "/mnt/halo/data/rl_prompts.jsonl",
     n: int = 32,
     adapter_dir: str = "/mnt/halo/checkpoints/patchguard-sft-lora",
+    model: str = "thinkingmachines/Inkling-2-Mini",
+    out_dir: str = "/mnt/halo/evals/official_base",
     max_steps: int = -1,
     batch_size: int = 16,
     config: str = "/root/patchguard/configs/inkling2-mini-offline-grpo-whitecircle.yaml",
@@ -674,5 +892,13 @@ def main(
             raise SystemExit(rc)
     elif action == "eval-grpo":
         eval_grpo_ablation.remote(n=n, batch_size=batch_size)
+    elif action == "eval-ckpt-selection":
+        eval_ckpt_selection.remote(n=n, batch_size=batch_size)
+    elif action == "merge-push-final":
+        merge_and_push_final.remote(adapter_path=adapter_dir)
+    elif action == "official-eval":
+        rc = run_official_eval.remote(model_path=model, out_dir=out_dir, n=n, batch_size=batch_size)
+        if rc != 0:
+            raise SystemExit(rc)
     else:
         raise SystemExit(f"Unknown action: {action}")
