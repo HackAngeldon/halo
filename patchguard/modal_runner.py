@@ -360,14 +360,54 @@ def eval_sft(
     gpu="B200",
     volumes={"/mnt/halo": VOLUME},
     secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=3600,
+)
+def merge_sft(
+    adapter_dir: str = "/mnt/halo/checkpoints/patchguard-sft-lora",
+    output_dir: str = "/mnt/halo/checkpoints/patchguard-sft-merged",
+) -> int:
+    """Merge Stage 1 SFT LoRA adapter into Inkling-2-Mini bf16 base checkpoint."""
+    _ensure_dirs()
+    VOLUME.reload()
+    resolved_adapter = _resolve_adapter_dir(adapter_dir)
+    cmd = [
+        "python",
+        "scripts/after_training/merge_peft_adapters.py",
+        "--adapter_dir",
+        resolved_adapter,
+        "--output_dir",
+        output_dir,
+        "--dtype",
+        "bfloat16",
+        "--device_map",
+        "auto",
+    ]
+    print("Running command:", " ".join(cmd), flush=True)
+    proc = subprocess.run(cmd, cwd="/workspace", check=False)
+    VOLUME.commit()
+
+    out_root = Path(output_dir)
+    if out_root.exists():
+        saved = sorted(str(p.relative_to(out_root)) for p in out_root.rglob("*") if p.is_file())
+        print(f"Merged checkpoint files under {output_dir} ({len(saved)}):", saved[:30], flush=True)
+    else:
+        print(f"Merged output directory {output_dir} does not exist after run.", flush=True)
+    return proc.returncode
+
+
+@app.function(
+    image=IMAGE,
+    gpu="B200",
+    volumes={"/mnt/halo": VOLUME},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
     timeout=6 * 3600,
 )
 def generate_rollouts(
-    prompts_path: str = "/mnt/halo/data/val.jsonl",
+    prompts_path: str = "/mnt/halo/data/rl_prompts.jsonl",
     adapter_dir: str = "/mnt/halo/checkpoints/patchguard-sft-lora",
     out_path: str = "/mnt/halo/rollouts/sft_rollouts.jsonl",
     num_generations: int = 4,
-    temperature: float = 0.7,
+    temperature: float = 0.85,
     max_new_tokens: int = 512,
     batch_size: int = 8,
     reasoning_effort: str = "none",
@@ -440,27 +480,142 @@ def generate_rollouts(
 )
 def run_offline_grpo(
     config_path: str = "/root/patchguard/configs/inkling2-mini-offline-grpo-whitecircle.yaml",
-    dataset_volume_path: str = "/mnt/halo/data/offline_grpo_whitecircle.jsonl",
-    output_dir: str = "/mnt/halo/checkpoints/patchguard-offline-grpo-whitecircle",
+    output_dir: str = "",
+    max_steps: int = -1,
 ) -> int:
-    """Milestone 4: Run Halo Offline GRPO on verified + White Circle-scored rollouts."""
+    """Milestone 4: Run Halo Offline GRPO from YAML config."""
     _ensure_dirs()
-    cmd = [
-        "halo",
-        "launch",
-        "grpo/offline",
-        config_path,
-        "-n",
-        "1",
-        f"--dataset={dataset_volume_path}",
-        f"--output_dir={output_dir}",
-        "--",
-        "--report_to=none",
-    ]
+    VOLUME.reload()
+    cmd = ["halo", "launch", "grpo/offline", config_path, "-n", "1"]
+    if output_dir:
+        cmd.append(f"--output_dir={output_dir}")
+    if max_steps > 0:
+        cmd.append(f"--max_steps={max_steps}")
+    cmd.extend(["--", "--report_to=none"])
+
     print("Running command:", " ".join(cmd), flush=True)
     proc = subprocess.run(cmd, cwd="/workspace", check=False)
     VOLUME.commit()
+
+    inspect_dir = output_dir
+    if not inspect_dir:
+        import yaml
+
+        cfg = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+        inspect_dir = str(cfg.get("output_dir", ""))
+    if inspect_dir:
+        out_root = Path(inspect_dir)
+        if out_root.exists():
+            saved = sorted(str(p.relative_to(out_root)) for p in out_root.rglob("*") if p.is_file())
+            print(f"Saved files under {inspect_dir} ({len(saved)}):", saved[:30], flush=True)
     return proc.returncode
+
+
+@app.function(
+    image=IMAGE,
+    gpu="B200",
+    volumes={"/mnt/halo": VOLUME},
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+    timeout=4 * 3600,
+)
+def eval_grpo_ablation(
+    n: int = 32,
+    merged_base: str = "/mnt/halo/checkpoints/patchguard-sft-merged",
+    tests_only_adapter: str = "/mnt/halo/checkpoints/patchguard-offline-grpo-tests-only",
+    whitecircle_adapter: str = "/mnt/halo/checkpoints/patchguard-offline-grpo-whitecircle",
+    max_new_tokens: int = 512,
+    batch_size: int = 16,
+    reasoning_effort: str = "none",
+) -> dict[str, Any]:
+    """Evaluate Tests-Only Offline GRPO vs. Tests+White Circle Offline GRPO on test and fresh splits."""
+    import torch
+    from peft import PeftModel
+
+    _ensure_dirs()
+    VOLUME.reload()
+
+    test_tasks = _load_jsonl(Path("/mnt/halo/data/test.jsonl"), limit=n)
+    fresh_tasks = _load_jsonl(Path("/mnt/halo/data/fresh.jsonl"), limit=n)
+
+    base_model, tokenizer = _load_inkling2_model(merged_base)
+
+    resolved_tests_only = _resolve_adapter_dir(tests_only_adapter)
+    print(f"Attaching Tests-Only GRPO adapter from {resolved_tests_only}", flush=True)
+    tests_only_model = PeftModel.from_pretrained(base_model, resolved_tests_only)
+    tests_only_model.eval()
+
+    to_test = _eval_split(
+        tests_only_model,
+        tokenizer,
+        test_tasks,
+        label="grpo-tests-only/test",
+        max_new_tokens=max_new_tokens,
+        batch_size=batch_size,
+        reasoning_effort=reasoning_effort,
+        out_path=Path("/mnt/halo/evals/grpo_tests_only_test.jsonl"),
+    )
+    VOLUME.commit()
+
+    to_fresh = _eval_split(
+        tests_only_model,
+        tokenizer,
+        fresh_tasks,
+        label="grpo-tests-only/fresh",
+        max_new_tokens=max_new_tokens,
+        batch_size=batch_size,
+        reasoning_effort=reasoning_effort,
+        out_path=Path("/mnt/halo/evals/grpo_tests_only_fresh.jsonl"),
+    )
+    VOLUME.commit()
+
+    base_model = tests_only_model.unload()
+    del tests_only_model
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    resolved_whitecircle = _resolve_adapter_dir(whitecircle_adapter)
+    print(f"Attaching White Circle GRPO adapter from {resolved_whitecircle}", flush=True)
+    wc_model = PeftModel.from_pretrained(base_model, resolved_whitecircle)
+    wc_model.eval()
+
+    wc_test = _eval_split(
+        wc_model,
+        tokenizer,
+        test_tasks,
+        label="grpo-whitecircle/test",
+        max_new_tokens=max_new_tokens,
+        batch_size=batch_size,
+        reasoning_effort=reasoning_effort,
+        out_path=Path("/mnt/halo/evals/grpo_whitecircle_test.jsonl"),
+    )
+    VOLUME.commit()
+
+    wc_fresh = _eval_split(
+        wc_model,
+        tokenizer,
+        fresh_tasks,
+        label="grpo-whitecircle/fresh",
+        max_new_tokens=max_new_tokens,
+        batch_size=batch_size,
+        reasoning_effort=reasoning_effort,
+        out_path=Path("/mnt/halo/evals/grpo_whitecircle_fresh.jsonl"),
+    )
+
+    summary = {
+        "n": min(n, len(test_tasks)),
+        "merged_base": merged_base,
+        "tests_only_adapter": resolved_tests_only,
+        "whitecircle_adapter": resolved_whitecircle,
+        "reasoning_effort": reasoning_effort,
+        "max_new_tokens": max_new_tokens,
+        "grpo_tests_only": {"test": to_test, "fresh": to_fresh},
+        "grpo_whitecircle": {"test": wc_test, "fresh": wc_fresh},
+    }
+    summary_path = Path("/mnt/halo/evals/grpo_ablation_summary.json")
+    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    VOLUME.commit()
+    print(json.dumps(summary, indent=2), flush=True)
+    return summary
 
 
 @app.function(image=IMAGE, cpu=4.0, timeout=1800)
@@ -474,7 +629,7 @@ def verify_rollouts_sandbox(tasks_and_completions: list[dict]) -> list[dict]:
 @app.local_entrypoint()
 def main(
     action: str = "sft",
-    dataset: str = "/mnt/halo/data/sft_train.jsonl",
+    dataset: str = "/mnt/halo/data/rl_prompts.jsonl",
     n: int = 32,
     adapter_dir: str = "/mnt/halo/checkpoints/patchguard-sft-lora",
     max_steps: int = -1,
@@ -485,18 +640,39 @@ def main(
         rc = run_sft.remote(max_steps=max_steps)
         if rc != 0:
             raise SystemExit(rc)
+    elif action == "merge-sft":
+        rc = merge_sft.remote(adapter_dir=adapter_dir)
+        if rc != 0:
+            raise SystemExit(rc)
     elif action == "eval-sft":
         eval_sft.remote(n=n, adapter_dir=adapter_dir, batch_size=batch_size)
     elif action == "rollouts":
         out = generate_rollouts.remote(
+            prompts_path=dataset if dataset != "/mnt/halo/data/sft_train.jsonl" else "/mnt/halo/data/rl_prompts.jsonl",
             adapter_dir=adapter_dir,
             limit=n if n > 0 else 0,
             batch_size=min(batch_size, 8),
         )
         print("Saved rollouts:", out)
     elif action == "grpo":
-        rc = run_offline_grpo.remote(config_path=config, dataset_volume_path=dataset)
+        rc = run_offline_grpo.remote(config_path=config, max_steps=max_steps)
         if rc != 0:
             raise SystemExit(rc)
+    elif action == "grpo-whitecircle":
+        rc = run_offline_grpo.remote(
+            config_path="/root/patchguard/configs/inkling2-mini-offline-grpo-whitecircle.yaml",
+            max_steps=max_steps,
+        )
+        if rc != 0:
+            raise SystemExit(rc)
+    elif action == "grpo-tests-only":
+        rc = run_offline_grpo.remote(
+            config_path="/root/patchguard/configs/inkling2-mini-offline-grpo-tests-only.yaml",
+            max_steps=max_steps,
+        )
+        if rc != 0:
+            raise SystemExit(rc)
+    elif action == "eval-grpo":
+        eval_grpo_ablation.remote(n=n, batch_size=batch_size)
     else:
         raise SystemExit(f"Unknown action: {action}")

@@ -12,40 +12,43 @@ lora_dropout: 0.0
 lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
 
 dataset:
-  - patchguard/local_data/offline_grpo_tests_only.jsonl
-test_size: 0.05
+  - /mnt/halo/data/offline_grpo_tests_only.jsonl
+reasoning_effort_field: reasoning_effort
 
+use_chunked_grpo_logprobs: true
+kl_beta: 0.05
+drop_degenerate_groups: true
 loss_type: dapo
+advantage_method: quantile_norm
 initial_min_log_prob: -0.5
+min_log_prob: -3.0
 
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
-num_train_epochs: 1.0
-gradient_accumulation_steps: 8
+num_train_epochs: 2.0
+gradient_accumulation_steps: 4
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: true
 
-learning_rate: 5.0e-06
+learning_rate: 1.5e-05
 weight_decay: 0.01
 lr_scheduler_type: cosine
-warmup_steps: 10
+warmup_steps: 4
 
-max_prompt_length: 2048
-max_completion_length: 2048
+max_prompt_length: 1024
+max_completion_length: 768
 
 output_dir: /mnt/halo/checkpoints/patchguard-offline-grpo-tests-only
-save_strategy: steps
-save_steps: 50
-eval_strategy: steps
-eval_steps: 50
+save_strategy: epoch
 save_total_limit: 2
 save_only_model: true
+eval_strategy: "no"
+generate_eval_examples: false
 
 logging_steps: 1
 logging_first_step: true
 report_to: none
-num_eval_examples: 5
 dataloader_num_workers: 2
 remove_unused_columns: false
 dataloader_drop_last: true
